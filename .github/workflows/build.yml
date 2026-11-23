@@ -118,6 +118,7 @@ jobs:
         --hidden-import=backend.error_handler `
         --hidden-import=backend.main_mineru_ocr `
         --hidden-import=backend.model_manager `
+        --hidden-import=backend.app_paths `
         --hidden-import=backend.train_slides_logic `
         --hidden-import=backend.dinov2_model `
         --hidden-import=frontend.sync_app_ui `
