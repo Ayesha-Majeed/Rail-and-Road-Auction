@@ -19,7 +19,14 @@ def get_app_dir():
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 BASE_DIR = get_app_dir()
-MODELS_DIR = os.path.join(BASE_DIR, "models")
+
+# MODELS_DIR can be set in the .env next to the EXE (no rebuild needed).
+try:
+    from backend import app_paths as _app_paths  # also loads .env
+    _models_override = _app_paths.models_dir_override()
+except Exception:
+    _models_override = os.environ.get("MODELS_DIR", "").strip()
+MODELS_DIR = _models_override or os.path.join(BASE_DIR, "models")
 
 def get_doclayout_yolo_path():
     candidates = [

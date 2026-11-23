@@ -141,47 +141,23 @@ def is_match(pred, actual):
 class TrainSlidesAnalyzer:
     def __init__(self):
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        if getattr(sys, 'frozen', False):
-            if hasattr(sys, '_MEIPASS'):
-                models_dir = os.path.join(sys._MEIPASS, "models")
-            else:
-                models_dir = os.path.join(os.path.dirname(sys.executable), "models")
-        else:
-            base_dir = os.path.dirname(os.path.abspath(__file__))
-            models_dir = os.path.join(os.path.dirname(base_dir), "models")
-        
-        exe_dir = os.path.dirname(sys.executable) if getattr(sys, 'frozen', False) else ""
-        cwd_dir = os.getcwd()
+        # All model / embeddings paths come from backend.app_paths, so they can
+        # be changed from the .env next to the EXE without a rebuild.
+        from backend import app_paths
+        self._app_paths = app_paths
 
-        def get_path(filename):
-            paths_to_check = [
-                os.path.join(models_dir, filename),
-                os.path.join(models_dir, "weights", filename),
-            ]
-            if exe_dir:
-                paths_to_check.extend([
-                    os.path.join(exe_dir, "models", filename),
-                    os.path.join(exe_dir, "weights", filename),
-                    os.path.join(exe_dir, filename),
-                ])
-            paths_to_check.extend([
-                os.path.join(cwd_dir, "models", filename),
-                os.path.join(cwd_dir, "weights", filename),
-                os.path.join(cwd_dir, filename),
-            ])
-            for p_check in paths_to_check:
-                if p_check and os.path.exists(p_check):
-                    return p_check
-            return os.path.join(models_dir, filename)
+        def get_path(filename, env_key=None):
+            return (app_paths.find_model_file(filename, env_key)
+                    or os.path.join(app_paths.writable_models_dir(), filename))
 
-        self.yolo_train_model = get_path("yolo11x.pt")
-        self.yolo_parts_model = get_path("best.pt")
-        self.dino_weights = get_path("phase5_best.pth")
-        
-        local_val_emb_pt = get_path("val_embeddings.pt")
-        local_temp_emb_pt = get_path("temp_embeddings.pt")
-        
-        if os.path.exists(local_val_emb_pt):
+        self.yolo_train_model = get_path("yolo11x.pt", "YOLO_TRAIN_MODEL_PATH")
+        self.yolo_parts_model = get_path("best.pt", "YOLO_PARTS_MODEL_PATH")
+        self.dino_weights = get_path("phase5_best.pth", "PHASE5_WEIGHTS_PATH")
+
+        local_val_emb_pt = app_paths.val_embeddings_path()
+        local_temp_emb_pt = app_paths.temp_embeddings_path()
+
+        if local_val_emb_pt:
             self.val_emb_file = local_val_emb_pt
         elif os.path.exists(local_temp_emb_pt):
             self.val_emb_file = local_temp_emb_pt
@@ -272,15 +248,14 @@ class TrainSlidesAnalyzer:
             self.dino.eval()
             
             # Combine temp_embeddings and val_embeddings if both exist for complete coverage
-            models_dir = os.path.dirname(self.val_emb_file) if self.val_emb_file else ""
-            val_pt = os.path.join(models_dir, "val_embeddings.pt") if models_dir else "val_embeddings.pt"
-            temp_pt = os.path.join(models_dir, "temp_embeddings.pt") if models_dir else "temp_embeddings.pt"
+            val_pt = self._app_paths.val_embeddings_path() or ""
+            temp_pt = self._app_paths.temp_embeddings_path()
             
             all_embs = []
             all_labels = []
             
             for p in [val_pt, temp_pt]:
-                if os.path.exists(p):
+                if p and os.path.exists(p):
                     data = torch.load(p, map_location="cpu", weights_only=True)
                     if data["embeddings"] is not None:
                         embs = data["embeddings"]
