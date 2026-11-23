@@ -220,6 +220,7 @@ C = {
 }
 
 CONFIG_FILE = os.path.join(BASE_DIR, "sync_config.json")
+NO_LABELS_TEXT = "No existing labels found"
 IMG_EXTS = {".jpg", ".jpeg", ".png", ".tiff", ".bmp", ".webp"}
 STATUS_STYLES = {
     "Uploading":  (C["s_g_bg"],    "#039855"),
@@ -523,7 +524,7 @@ class AddNewClassWindow:
         self.fs = getattr(app, "_fs", lambda x: x)
         
         # Start with a placeholder, load asynchronously to prevent UI freeze
-        self.known_labels = ["Loading labels..."]
+        self.known_labels = []
 
         bg = self.app.cget("fg_color") if hasattr(self.app, "cget") else "#F8F9FA"
         self.top = ctk.CTkToplevel(self.app, fg_color=bg)
@@ -564,19 +565,35 @@ class AddNewClassWindow:
         threading.Thread(target=self._load_labels_bg, daemon=True).start()
 
     def _load_labels_bg(self):
+        # Labels come from val_embeddings.pt (trained classes) plus
+        # temp_embeddings.pt (classes added via this window). Paths are
+        # resolved by backend.app_paths, so they can be changed from .env.
+        labels = set()
         try:
             import torch
-            import os
-            pt_path = "/home/kk/Desktop/CV projects/Rail-and-Road-Auction-main/DesktopApp/models/val_embeddings.pt"
-            if os.path.exists(pt_path):
-                data = torch.load(pt_path, map_location="cpu", weights_only=True)
-                labels = sorted(list(set(data["labels"])))
-                if hasattr(self, "combo_label") and self.top.winfo_exists():
-                    self.top.after(0, lambda: self.combo_label.configure(values=labels))
+            from backend import app_paths
+            val_path = app_paths.val_embeddings_path()
+            temp_path = app_paths.temp_embeddings_path()
+            if not val_path:
+                print("val_embeddings.pt not found. Searched:\n" + app_paths.describe_search("val_embeddings.pt"))
+            for pt_path in (val_path, temp_path):
+                if pt_path and os.path.exists(pt_path):
+                    try:
+                        data = torch.load(pt_path, map_location="cpu", weights_only=True)
+                        labels.update(data.get("labels") or [])
+                    except Exception as e:
+                        print(f"Could not read labels from {pt_path}:", e)
         except Exception as e:
             print("Could not load embeddings labels:", e)
+
+        labels = sorted(labels)
+        self.known_labels = labels
+        values = labels if labels else [NO_LABELS_TEXT]
+        try:
             if hasattr(self, "combo_label") and self.top.winfo_exists():
-                self.top.after(0, lambda: self.combo_label.configure(values=["No labels found"]))
+                self.top.after(0, lambda: self.combo_label.configure(values=values))
+        except Exception:
+            pass
 
     def _build_ui(self):
         px, fs = self.px, self.fs
@@ -769,28 +786,37 @@ class AddNewClassWindow:
             import os
             from PIL import Image
             import torch.nn.functional as F
-            from models.train_phase5 import DINOv2DualStream, clean_transform
-            
-            base_dir = os.path.dirname(os.path.abspath(__file__))
-            models_dir = os.path.join(base_dir, "..", "models")
-            
+            from backend import app_paths
+
             try:
+                try:
+                    from backend.dinov2_model import DINOv2DualStream, clean_transform
+                except ImportError:
+                    from models.train_phase5 import DINOv2DualStream, clean_transform
+
                 # 1. Load Model
                 device = "cuda" if torch.cuda.is_available() else "cpu"
+                weights_path = app_paths.phase5_weights_path()
+                if not weights_path:
+                    # Without trained weights the embeddings would be meaningless.
+                    raise FileNotFoundError(
+                        "phase5_best.pth not found. Set MODELS_DIR or PHASE5_WEIGHTS_PATH in .env.\n\nSearched:\n"
+                        + app_paths.describe_search("phase5_best.pth"))
                 model = DINOv2DualStream(embedding_dim=256)
-                weights_path = os.path.join(models_dir, "phase5_best.pth")
-                if os.path.exists(weights_path):
-                    model.load_state_dict(torch.load(weights_path, map_location=device))
+                ckpt = torch.load(weights_path, map_location=device)
+                model.load_state_dict(ckpt.get("model_state_dict", ckpt), strict=False)
                 model.to(device)
                 model.eval()
-                
+
                 # 2. Load Existing Embeddings for Deduplication
-                val_path = os.path.join(models_dir, "val_embeddings.pt")
-                temp_path = os.path.join(models_dir, "temp_embeddings.pt")
-                
+                val_path = app_paths.val_embeddings_path()
+                temp_path = app_paths.temp_embeddings_path()
+                print(f"Embeddings: val={val_path} temp={temp_path}")
+
                 existing_embs = []
-                if os.path.exists(val_path):
-                    existing_embs.append(torch.load(val_path, map_location=device, weights_only=True)["embeddings"])
+                if val_path and os.path.exists(val_path):
+                    existing_embs.append(torch.as_tensor(
+                        torch.load(val_path, map_location=device, weights_only=True)["embeddings"]).to(device))
                 
                 temp_data = {"embeddings": None, "labels": []}
                 if os.path.exists(temp_path):
@@ -856,6 +882,7 @@ class AddNewClassWindow:
                         temp_data["embeddings"] = stacked_new
                     temp_data["labels"].extend(new_labels)
                     
+                    os.makedirs(os.path.dirname(temp_path) or ".", exist_ok=True)
                     torch.save(temp_data, temp_path)
                     
                 self.top.after(0, self._hide_loader)
@@ -871,7 +898,7 @@ class AddNewClassWindow:
                     self.known_labels.append(label)
                     self.known_labels.sort()
                     vals = list(self.combo_label.cget("values"))
-                    if vals == ["No existing labels found"]: vals = []
+                    if vals == [NO_LABELS_TEXT]: vals = []
                     vals.append(label)
                     vals.sort()
                     self.top.after(0, lambda: self.combo_label.configure(values=vals))
@@ -3948,7 +3975,7 @@ class SyncApp(ctk.CTk):
             messagebox.showerror("Error", f"Failed to verify model weights: {e_check}")
             return
 
-        supported = [".jpg", ".jpeg", ".png", ".bmp", ".webp"]
+        supported = [".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff", ".jfif"]
 
         # Natural sort function for filenames
         def natural_sort_key(s):
@@ -3963,21 +3990,76 @@ class SyncApp(ctk.CTk):
                     return parts[0]
             return base
 
+        def resolve_real_path(path):
+            """Tk's file/folder dialogs strip trailing spaces from names, so a folder
+            literally named 'railroad slides ' comes back as 'railroad slides' and
+            cannot be opened. Recover the real on-disk name when that happens."""
+            if not path or os.path.exists(path):
+                return path
+            try:
+                parts = []
+                head = path.rstrip(os.sep)
+                while True:
+                    head, tail = os.path.split(head)
+                    if not tail:
+                        break
+                    parts.append(tail)
+                    if not head:
+                        break
+                parts.reverse()
+
+                current = head if head else os.sep
+                for part in parts:
+                    candidate = os.path.join(current, part)
+                    if os.path.exists(candidate):
+                        current = candidate
+                        continue
+                    match = None
+                    for entry in os.listdir(current):
+                        if entry.strip() == part.strip():
+                            match = entry
+                            break
+                    if match is None:
+                        return path
+                    current = os.path.join(current, match)
+                return current
+            except Exception:
+                return path
+
         if mode == "folder":
             folder = filedialog.askdirectory(title="Select Train Slides Folder")
             if not folder:
                 return
-            folder_path = os.path.normpath(folder)
+            folder_path = os.path.normpath(resolve_real_path(folder))
+            scan_error = None
+            image_files = []
             try:
-                image_files = [str(p) for p in Path(folder_path).glob("*.*") if p.suffix.lower() in supported]
-            except Exception:
+                # 1) Images sitting directly inside the selected folder
+                image_files = [str(p) for p in Path(folder_path).iterdir()
+                               if p.is_file() and p.suffix.lower() in supported]
+
+                # 2) Fallback: images stored inside sub-folders (one folder per lot, etc.)
+                if not image_files:
+                    image_files = [str(p) for p in Path(folder_path).rglob("*")
+                                   if p.is_file() and p.suffix.lower() in supported]
+            except Exception as e_scan:
+                scan_error = e_scan
                 image_files = []
+
+            if not image_files:
+                detail = f"\n\nFolder: {folder_path}"
+                if scan_error:
+                    detail += f"\nCould not read the folder: {scan_error}"
+                else:
+                    detail += ("\nSupported types: " + ", ".join(supported))
+                messagebox.showwarning("No Images", "No matching images found to process." + detail)
+                return
         else:
             files = filedialog.askopenfilenames(title="Select Train Slide Images", 
-                                                filetypes=[("Image Files", "*.jpg *.jpeg *.png *.webp *.bmp *.JPG *.JPEG *.PNG *.WEBP *.BMP")])
+                                                filetypes=[("Image Files", "*.jpg *.jpeg *.png *.webp *.bmp *.tif *.tiff *.jfif *.JPG *.JPEG *.PNG *.WEBP *.BMP *.TIF *.TIFF *.JFIF")])
             if not files:
                 return
-            image_files = list(files)
+            image_files = [resolve_real_path(f) for f in files]
             
             # Smart Auto-Pickup: For EVERY selected slide, look for siblings in same folder with same Lot ID
             new_selected = set(image_files)
@@ -3986,9 +4068,12 @@ class SyncApp(ctk.CTk):
                 prefix = get_lot_id_from_filename(f_path)
                 
                 # Find all siblings matching this Lot ID
-                siblings = [os.path.join(folder, f) for f in os.listdir(folder)
-                            if get_lot_id_from_filename(os.path.join(folder, f)) == prefix
-                            and os.path.splitext(f)[1].lower() in supported]
+                try:
+                    siblings = [os.path.join(folder, f) for f in os.listdir(folder)
+                                if get_lot_id_from_filename(os.path.join(folder, f)) == prefix
+                                and os.path.splitext(f)[1].lower() in supported]
+                except Exception:
+                    siblings = []
                 
                 if siblings:
                     new_selected.update(siblings)
