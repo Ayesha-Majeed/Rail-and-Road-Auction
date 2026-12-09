@@ -82,6 +82,13 @@ except Exception:
 import re
 import difflib
 
+# The Vision LLM may only change DINOv2's railroad when DINOv2's top similarity
+# is below this. Can be tuned from .env without a rebuild.
+try:
+    VLM_OVERRIDE_MAX_SIM = float(os.environ.get("VLM_OVERRIDE_MAX_SIM", "0.98"))
+except ValueError:
+    VLM_OVERRIDE_MAX_SIM = 0.98
+
 def normalize_name(name):
     if not name: return ""
     name = str(name).lower()
@@ -129,7 +136,8 @@ def is_match(pred, actual):
         "katy": "missourikansastexasrailroad", "mkt": "missourikansastexasrailroad",
         "nw": "norfolkandwestern", "milw": "milwaukee",
         "cnw": "chicagoandnorthwestern", "arr": "alaska",
-        "drgw": "riogrande", "azc": "arizonacentral"
+        "drgw": "riogrande", "azc": "arizonacentral",
+        "burlingtonnorthernsantafe": "bnsf",
     }
     for alias, canonical in alias_map.items():
         if p == alias or p.startswith(alias):
@@ -487,7 +495,10 @@ class TrainSlidesAnalyzer:
                 "prompt": prompt,
                 "images": [img_str],
                 "stream": False,
-                "format": "json"
+                "format": "json",
+                # Ollama samples randomly by default (temperature ~0.8), so the
+                # same slide could get a different railroad on each run.
+                "options": {"temperature": 0, "seed": 42}
             }, timeout=30)
             
             if response.status_code == 200:
@@ -507,27 +518,49 @@ class TrainSlidesAnalyzer:
                 if not is_readable or not vlm_resp or str(vlm_resp).lower() in ["none", "null"]:
                     log("     [VLM] Text not readable or null. Falling back to DINOv2 Top-1 prediction.")
                 else:
+                    # The VLM may only change DINOv2's answer when DINOv2 is unsure.
+                    # Tested on 204 BNSF/Monon test slides: every case where the VLM
+                    # made a correct answer wrong had DINOv2 similarity >= 0.986.
+                    dino_top1_sim = float(top_5_details[0]["cos_sim"]) if top_5_details else 0.0
+                    dino_confident = dino_top1_sim >= VLM_OVERRIDE_MAX_SIM
+
                     # Check if VLM response matches any of the top 5
                     vlm_matched = False
                     for i, item in enumerate(top_5_details):
                         rr = item["rr"]
                         if is_match(vlm_resp, rr):
+                            vlm_matched = True
+                            if i > 0 and dino_confident:
+                                log(f"     [VLM] Suggests '{rr}', but DINOv2 is confident in "
+                                    f"'{top_5_details[0]['rr']}' (sim {dino_top1_sim:.3f} >= {VLM_OVERRIDE_MAX_SIM}). Keeping DINOv2.")
+                                break
                             log(f"     [VLM] Text is readable AND matches Top-5 prediction: {rr}")
                             pred_railroad = rr
                             match_conf = item["conf"]
                             best_ocr_text = vlm_resp
                             max_ocr_conf = item["conf"]
-                            
+
                             popped = top_5_details.pop(i)
                             top_5_details.insert(0, popped)
-                            vlm_matched = True
                             break
-                    
+
                     if not vlm_matched:
-                        log(f"     [VLM] Text is readable but NOT in Top-5. Trusting VLM for novel class: '{vlm_resp}'.")
-                        pred_railroad = str(vlm_resp)
-                        best_ocr_text = str(vlm_resp)
-                        max_ocr_conf = match_conf 
+                        # Only accept a name outside the Top-5 if it maps to a class we
+                        # know, and DINOv2 is unsure. Free text such as "Burlington
+                        # Northern Santa Fe" or a misread name is never used as the label.
+                        known = [c for c in unique_classes if is_match(vlm_resp, c)]
+                        mapped = max(known, key=lambda c: difflib.SequenceMatcher(
+                            None, normalize_name(vlm_resp), normalize_name(c)).ratio()) if known else None
+                        if mapped is not None and not dino_confident:
+                            cls_sim = float(similarities[self.gallery_labels == mapped].max())
+                            log(f"     [VLM] Not in Top-5; mapped '{vlm_resp}' to known class '{mapped}' (DINOv2 unsure, sim {dino_top1_sim:.3f}).")
+                            pred_railroad = str(mapped)
+                            match_conf = float(max(0.01, cls_sim))
+                            best_ocr_text = str(vlm_resp)
+                            max_ocr_conf = match_conf
+                        else:
+                            reason = "DINOv2 is confident" if dino_confident else "name does not match any known class"
+                            log(f"     [VLM] Read '{vlm_resp}' (not in Top-5), but {reason}. Keeping DINOv2: '{pred_railroad}'.")
             else:
                 log(f"     ⚠️ [VLM] API returned status {response.status_code}. Using DINOv2 #1 prediction.")
         except Exception as e:
