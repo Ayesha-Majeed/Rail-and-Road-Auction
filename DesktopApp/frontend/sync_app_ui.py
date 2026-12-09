@@ -222,6 +222,23 @@ C = {
 CONFIG_FILE = os.path.join(BASE_DIR, "sync_config.json")
 NO_LABELS_TEXT = "No existing labels found"
 IMG_EXTS = {".jpg", ".jpeg", ".png", ".tiff", ".bmp", ".webp"}
+
+
+def dedupe_paths(paths):
+    """Remove duplicate file paths, keeping the first spelling of each.
+
+    On Windows the file dialog returns 'C:/a/b.jpg' while os.path.join builds
+    'C:/a\\b.jpg' for the same file, and case does not matter. Comparing raw
+    strings counted one slide twice, so compare normalized paths instead.
+    """
+    seen, out = set(), []
+    for p in paths:
+        norm = os.path.normpath(p)
+        key = os.path.normcase(os.path.abspath(norm))
+        if key not in seen:
+            seen.add(key)
+            out.append(norm)
+    return out
 STATUS_STYLES = {
     "Uploading":  (C["s_g_bg"],    "#039855"),
     "Complete":   (C["s_g_bg"],    "#039855"),
@@ -433,9 +450,13 @@ class ModernDropdown(ctk.CTkFrame):
             self.is_open = False
         else:
             try:
+                # CTkToplevel has no _get_widget_scaling(), so asking the window
+                # silently gave 1.0 and the popup was scaled twice (shifted right,
+                # too tall, running off the bottom). Ask this widget instead: it
+                # carries the real scaling (1.35 on Linux, the DPI scale on Windows).
                 try:
-                    scale = self.winfo_toplevel()._get_widget_scaling()
-                except AttributeError:
+                    scale = float(self._get_widget_scaling()) or 1.0
+                except Exception:
                     scale = 1.0
                     
                 logical_root_y = (self.winfo_rooty() - self.winfo_toplevel().winfo_rooty()) / scale
@@ -3901,8 +3922,8 @@ class SyncApp(ctk.CTk):
             
             if siblings:
                 new_selected.update(siblings)
-                
-        selected_files = list(new_selected)
+
+        selected_files = dedupe_paths(new_selected)
         
         if len(selected_files) == 1 and mode == "books":
             res = messagebox.askyesno("Limited Data Warning", 
@@ -4077,8 +4098,12 @@ class SyncApp(ctk.CTk):
                 
                 if siblings:
                     new_selected.update(siblings)
-                    
+
             image_files = list(new_selected)
+
+        # The same slide can arrive with different slash styles (dialog vs.
+        # sibling scan); without this it is analysed twice and counted as 2 slides.
+        image_files = dedupe_paths(image_files)
 
         if not image_files:
             messagebox.showwarning("No Images", "No matching images found to process.")
@@ -4266,13 +4291,13 @@ class SyncApp(ctk.CTk):
                         for lt in types.keys():
                             name = lt.lower().replace("locomotive", "").strip()
                             if not name: name = "locomotive"
-                            if not name.endswith('s'): name += "s"
+                            if total_slides != 1 and not name.endswith('s'): name += "s"
                             lt_names.append(name)
                         
                         if len(lt_names) > 1:
                             types_str = ", ".join(lt_names[:-1]) + " and " + lt_names[-1]
                         else:
-                            types_str = lt_names[0] if lt_names else "locomotives"
+                            types_str = lt_names[0] if lt_names else ("locomotive" if total_slides == 1 else "locomotives")
                         
                         breakdown_items.append(f"{rr} {types_str}")
                     
@@ -4283,10 +4308,10 @@ class SyncApp(ctk.CTk):
                     elif breakdown_items:
                         breakdown_str = breakdown_items[0]
                     else:
-                        breakdown_str = f"{total_slides} locomotive slides"
+                        breakdown_str = "a locomotive" if total_slides == 1 else f"{total_slides} locomotive slides"
 
                     # Generate deterministic fallback
-                    fallback_note = f"This lot contains slides of {breakdown_str}."
+                    fallback_note = f"This lot contains {'a slide' if total_slides == 1 else 'slides'} of {breakdown_str}."
                     ai_desc = desc_prefix + fallback_note
 
                     # 2. Synchronously generate dynamic AI Lot description

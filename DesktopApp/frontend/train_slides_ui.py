@@ -520,13 +520,13 @@ def open_train_lot_detail(parent_app, lot_id):
                 for lt in types.keys():
                     name = lt.lower().replace("locomotive", "").strip()
                     if not name: name = "locomotive"
-                    if not name.endswith('s'): name += "s"
+                    if total_slides != 1 and not name.endswith('s'): name += "s"
                     lt_names.append(name)
                 
                 if len(lt_names) > 1:
                     types_str = ", ".join(lt_names[:-1]) + " and " + lt_names[-1]
                 else:
-                    types_str = lt_names[0] if lt_names else "locomotives"
+                    types_str = lt_names[0] if lt_names else ("locomotive" if total_slides == 1 else "locomotives")
                 
                 breakdown_items.append(f"{rr} {types_str}")
             
@@ -537,9 +537,9 @@ def open_train_lot_detail(parent_app, lot_id):
             elif breakdown_items:
                 breakdown_str = breakdown_items[0]
             else:
-                breakdown_str = f"{total_slides} locomotive slides"
+                breakdown_str = "a locomotive" if total_slides == 1 else f"{total_slides} locomotive slides"
                 
-            fallback_note = f"This lot contains slides of {breakdown_str}."
+            fallback_note = f"This lot contains {'a slide' if total_slides == 1 else 'slides'} of {breakdown_str}."
             initial_desc = desc_prefix + fallback_note
         else:
             initial_desc = "This lot contains detailed train slide analysis. Engine classifications and railroad identities are extracted using deep neural network pipelines."
@@ -589,7 +589,7 @@ def open_train_lot_detail(parent_app, lot_id):
     type_str = ", ".join([t.replace("LOCOMOTIVE", "").strip().lower() for t in unique_types]) if unique_types else "locomotives"
     if not type_str.endswith('s'): type_str += "s"
     
-    default_title = f"{total_slides} Slides Featuring {rr_str} {type_str.title()}"
+    default_title = f"{total_slides} Slide{'s' if total_slides != 1 else ''} Featuring {rr_str} {type_str.title()}"
     custom_title = data.get("title", default_title)
 
     title_val_lbl = ctk.CTkLabel(card1, text=custom_title,
@@ -759,9 +759,16 @@ def open_train_lot_detail(parent_app, lot_id):
                 return
             _last_res_scroll_w[0] = rw
             
-            # Mathematically correct printable width: rw - (20px card padding * 2) - (32px label padding * 2) = rw - 104px.
-            # We use 160px to guarantee a safe margin from the scrollbar and prevent any trimming.
-            card_wp = int(max(120, rw - 160))
+            # winfo_width() is in real screen pixels, but CustomTkinter multiplies
+            # wraplength by its widget scaling (1.35 on Linux, the display DPI
+            # scale on Windows). Convert to CTk units first, or the text wraps
+            # wider than the card and the right side is cut off.
+            try:
+                scale = float(title_val_lbl._get_widget_scaling()) or 1.0
+            except Exception:
+                scale = 1.0
+            # Card padx 16*2 + label padx 20*2 + border/rounding margin.
+            card_wp = int(max(120, rw / scale - (16 * 2 + 20 * 2 + 16)))
             
             # In CustomTkinter, updating wraplength often requires re-setting the text to force a height recalculation
             title_val_lbl.configure(wraplength=card_wp, text=title_val_lbl.cget("text"))
@@ -870,7 +877,7 @@ def open_train_lot_detail(parent_app, lot_id):
                 type_str = ", ".join([t.replace("LOCOMOTIVE", "").strip().lower() for t in all_types]) if all_types else "locomotives"
                 if not type_str.endswith('s'): type_str += "s"
                 
-                dyn_title = f"{total_slides} Slides Featuring {rr_str} {type_str.title()}"
+                dyn_title = f"{total_slides} Slide{'s' if total_slides != 1 else ''} Featuring {rr_str} {type_str.title()}"
                 title_val_lbl.configure(text=dyn_title)
 
             # Update local slide metadata for the currently displayed image
